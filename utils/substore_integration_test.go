@@ -27,6 +27,20 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
+// setTestConfig 在配置副本上应用修改并原子发布，测试结束时恢复原快照；
+// 避免直接改写已发布快照（约定只读）。
+func setTestConfig(t *testing.T, fn func(*config.Config)) {
+	t.Helper()
+	old := *config.Get()
+	cfg := *config.Get()
+	fn(&cfg)
+	config.Store(&cfg)
+	t.Cleanup(func() {
+		restored := old
+		config.Store(&restored)
+	})
+}
+
 // 不能 import assets 包(会形成 assets -> save/method -> utils 的 import cycle),
 // 所以直接读 ../assets 下的 .zst 资源文件,和正式运行用的是同一份。
 func assetsDir() string {
@@ -191,8 +205,10 @@ func TestSubStoreCRUD(t *testing.T) {
 
 	// substore.go 里的函数读全局,测试里设置好
 	BaseURL = base
-	config.GlobalConfig.GithubProxy = ""
-	config.GlobalConfig.MihomoOverwriteUrl = "http://127.0.0.1:9/strategy-v1.yaml"
+	setTestConfig(t, func(c *config.Config) {
+		c.GithubProxy = ""
+		c.MihomoOverwriteUrl = "http://127.0.0.1:9/strategy-v1.yaml"
+	})
 	mihomoOverwriteUrl = ""
 
 	// ---- sub: 创建 ----
@@ -244,7 +260,7 @@ func TestSubStoreCRUD(t *testing.T) {
 	}
 
 	// 模拟用户在 file 里又加了一个自己的算子
-	ourArgs := map[string]any{"content": WarpUrl(config.GlobalConfig.MihomoOverwriteUrl), "mode": "link"}
+	ourArgs := map[string]any{"content": WarpUrl(config.Get().MihomoOverwriteUrl), "mode": "link"}
 	patchRaw(t, fileURL, map[string]any{
 		"process": []map[string]any{
 			{"type": "Sort Operator", "args": "desc", "customName": "用户排序"},
@@ -253,7 +269,9 @@ func TestSubStoreCRUD(t *testing.T) {
 	})
 
 	// ---- file: 更新覆写 URL,只动我们带标记的算子,用户算子保留 ----
-	config.GlobalConfig.MihomoOverwriteUrl = "http://127.0.0.1:9/strategy-v2.yaml"
+	setTestConfig(t, func(c *config.Config) {
+		c.MihomoOverwriteUrl = "http://127.0.0.1:9/strategy-v2.yaml"
+	})
 	if err := updatefile(); err != nil {
 		t.Fatalf("updatefile: %v", err)
 	}
@@ -300,8 +318,10 @@ func countMarker(process []map[string]any) int {
 func TestSubStoreLegacyFileMigration(t *testing.T) {
 	base := startTempSubStore(t)
 	BaseURL = base
-	config.GlobalConfig.GithubProxy = ""
-	config.GlobalConfig.MihomoOverwriteUrl = "http://127.0.0.1:9/old.yaml"
+	setTestConfig(t, func(c *config.Config) {
+		c.GithubProxy = ""
+		c.MihomoOverwriteUrl = "http://127.0.0.1:9/old.yaml"
+	})
 
 	// 创建 sub(file 的 source 引用它)
 	if err := createSub([]byte("proxies: []\n")); err != nil {
@@ -327,7 +347,9 @@ func TestSubStoreLegacyFileMigration(t *testing.T) {
 	resp.Body.Close()
 
 	// 更新:应按 type+mode 命中老算子,改 content 的同时补上标记
-	config.GlobalConfig.MihomoOverwriteUrl = "http://127.0.0.1:9/new.yaml"
+	setTestConfig(t, func(c *config.Config) {
+		c.MihomoOverwriteUrl = "http://127.0.0.1:9/new.yaml"
+	})
 	if err := updatefile(); err != nil {
 		t.Fatalf("updatefile: %v", err)
 	}

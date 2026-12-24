@@ -41,7 +41,7 @@ func (r *networkLimitedReader) Read(p []byte) (n int, err error) {
 
 // CheckSpeed downloads speedTestURL through httpClient and returns the measured
 // throughput. The URL is passed in explicitly (rather than read from
-// config.GlobalConfig) so a run captured at pipeline start stays consistent
+// config.Get()) so a run captured at pipeline start stays consistent
 // even if the user edits SpeedTestUrl mid-check.
 func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, bytesCounter *uint64, speedTestURL string) (int, int64, error) {
 	// 注意：速度限制在网络层（statsConn）实现，大小限制在应用层基于网络字节计数器实现
@@ -51,7 +51,7 @@ func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, bytesCounter 
 	// 创建一个新的测速专用客户端，基于原有客户端的传输层
 	speedClient := &http.Client{
 		// 设置更长的超时时间用于测速
-		Timeout: time.Duration(config.GlobalConfig.DownloadTimeout) * time.Second,
+		Timeout: time.Duration(config.Get().DownloadTimeout) * time.Second,
 		// 保持原有的传输层配置
 		Transport: httpClient.Transport,
 	}
@@ -65,7 +65,7 @@ func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, bytesCounter 
 	// 记录测速前的网络传输字节数
 	var startBytes uint64
 	if bytesCounter != nil {
-		startBytes = *bytesCounter
+		startBytes = atomic.LoadUint64(bytesCounter)
 	}
 	startTime := time.Now()
 
@@ -78,8 +78,8 @@ func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, bytesCounter 
 
 	// 计算网络层的大小限制
 	var limitSize uint64
-	if config.GlobalConfig.DownloadMB > 0 {
-		limitSize = uint64(config.GlobalConfig.DownloadMB) * 1024 * 1024
+	if config.Get().DownloadMB > 0 {
+		limitSize = uint64(config.Get().DownloadMB) * 1024 * 1024
 	} else {
 		limitSize = 0 // 不限制
 	}
@@ -109,7 +109,7 @@ func CheckSpeed(httpClient *http.Client, bucket *ratelimit.Bucket, bytesCounter 
 	// 计算实际网络传输的字节数（压缩数据）
 	var actualBytes int64
 	if bytesCounter != nil {
-		actualBytes = int64(*bytesCounter - startBytes)
+		actualBytes = int64(atomic.LoadUint64(bytesCounter) - startBytes)
 	} else {
 		// 如果没有字节计数器，无法获取准确数据
 		actualBytes = 0

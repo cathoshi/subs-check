@@ -41,11 +41,17 @@ type Result struct {
 	IPRisk     string
 	Country    string
 	Speed      int // KB/s, 0 表示未测速或测速未通过
+
+	// client 由 alive 阶段创建，沿流水线复用到 media / speed 阶段后统一关闭，
+	// 避免同一节点在每个阶段重复解析代理、建 Transport、起 watchdog。
+	// 不导出，不参与任何序列化。
+	client *ProxyClient
 }
 
 // aliveResult 存活检测通过的中间结果
 type aliveResult struct {
-	Proxy map[string]any
+	Proxy  map[string]any
+	client *ProxyClient
 }
 
 // ProxyChecker 处理代理检测的主要结构体
@@ -106,6 +112,14 @@ func ResetPhaseResults() {
 
 var progressPaused atomic.Bool
 var progressRendered atomic.Bool
+var progressActive atomic.Bool
+
+// progressPauseReq / progressPauseAck synchronise pauseProgress with the
+// progress renderer: pauseProgress signals on Req and waits for Ack, so the
+// renderer has definitely stopped drawing before logs are emitted. Replaces
+// the old fixed sleep, which was shorter than the ANSI frame interval.
+var progressPauseReq = make(chan struct{}, 1)
+var progressPauseAck = make(chan struct{}, 1)
 
 // activeCancelMu guards activeCancel.
 var activeCancelMu sync.Mutex
@@ -163,8 +177,9 @@ func effectiveConcurrency(phaseConcurrency, fallback, itemCount int) int {
 	return c
 }
 
-// Check 执行代理检测的主函数
-func Check() ([]Result, error) {
+// Check 执行代理检测的主函数。historyProxies 为 keep-days 加载的历史待测节点，
+// 以显式参数传入，避免跨包共享全局可变切片。
+func Check(historyProxies []map[string]any) ([]Result, error) {
 	proxyutils.ResetRenameCounter()
 
 	ProxyCount.Store(0)
@@ -176,9 +191,9 @@ func Check() ([]Result, error) {
 
 	// keep-days 历史节点前置
 	var proxies []map[string]any
-	if len(config.GlobalProxies) > 0 {
-		slog.Info(fmt.Sprintf("添加历史待测节点，数量: %d", len(config.GlobalProxies)))
-		proxies = append(proxies, config.GlobalProxies...)
+	if len(historyProxies) > 0 {
+		slog.Info(fmt.Sprintf("添加历史待测节点，数量: %d", len(historyProxies)))
+		proxies = append(proxies, historyProxies...)
 	}
 	tmp, err := proxyutils.GetProxies()
 	if err != nil {
@@ -186,9 +201,6 @@ func Check() ([]Result, error) {
 	}
 	proxies = append(proxies, tmp...)
 	slog.Info(fmt.Sprintf("获取节点数量: %d", len(proxies)))
-
-	// 重置全局节点
-	config.GlobalProxies = make([]map[string]any, 0)
 
 	proxies = proxyutils.DeduplicateProxies(proxies)
 	slog.Info(fmt.Sprintf("去重后节点数量: %d", len(proxies)))
@@ -204,19 +216,23 @@ func Check() ([]Result, error) {
 // pipeline as soon as the collector has gathered N passing items; in-flight work
 // is drained and un-dispatched items are discarded.
 func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, error) {
-	if config.GlobalConfig.TotalSpeedLimit != 0 {
-		Bucket = ratelimit.NewBucketWithRate(float64(config.GlobalConfig.TotalSpeedLimit*1024*1024), int64(config.GlobalConfig.TotalSpeedLimit*1024*1024/10))
+	if config.Get().TotalSpeedLimit != 0 {
+		Bucket = ratelimit.NewBucketWithRate(float64(config.Get().TotalSpeedLimit*1024*1024), int64(config.Get().TotalSpeedLimit*1024*1024/10))
 	} else {
 		Bucket = ratelimit.NewBucketWithRate(float64(math.MaxInt64), int64(math.MaxInt64))
 	}
 
 	slog.Info("开始检测节点")
-	slog.Info("当前参数", "timeout", config.GlobalConfig.Timeout, "enable-speedtest", config.GlobalConfig.SpeedTestUrl != "", "min-speed", config.GlobalConfig.MinSpeed, "download-timeout", config.GlobalConfig.DownloadTimeout, "download-mb", config.GlobalConfig.DownloadMB, "total-speed-limit", config.GlobalConfig.TotalSpeedLimit)
+	slog.Info("当前参数", "timeout", config.Get().Timeout, "enable-speedtest", config.Get().SpeedTestUrl != "", "min-speed", config.Get().MinSpeed, "download-timeout", config.Get().DownloadTimeout, "download-mb", config.Get().DownloadMB, "total-speed-limit", config.Get().TotalSpeedLimit)
 
 	ResetPhaseResults()
 
 	done := make(chan bool)
-	if config.GlobalConfig.PrintProgress {
+	// 捕获一次 print-progress：showProgress 的启动与收尾必须成对，
+	// 否则热重载改成 false 会让渲染协程永远收不到 done，progressActive 一直为 true。
+	printProgress := config.Get().PrintProgress
+	if printProgress {
+		progressActive.Store(true)
 		go pc.showProgress(done)
 	}
 
@@ -224,13 +240,13 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, error) {
 	// stays consistent even if the user edits config mid-check. Otherwise
 	// flipping the URL to empty mid-run would cause every in-flight speed
 	// request to fail (no host) and silently drop nearly all results.
-	speedTestURL := config.GlobalConfig.SpeedTestUrl
+	speedTestURL := config.Get().SpeedTestUrl
 	hasSpeedTest := speedTestURL != ""
 	total := len(proxies)
 
-	aliveConcurrency := effectiveConcurrency(config.GlobalConfig.Concurrent, config.GlobalConfig.Concurrent, total)
-	mediaConcurrency := effectiveConcurrency(config.GlobalConfig.MediaConcurrent, config.GlobalConfig.Concurrent, total)
-	speedConcurrency := effectiveConcurrency(config.GlobalConfig.SpeedConcurrent, config.GlobalConfig.Concurrent, total)
+	aliveConcurrency := effectiveConcurrency(config.Get().Concurrent, config.Get().Concurrent, total)
+	mediaConcurrency := effectiveConcurrency(config.Get().MediaConcurrent, config.Get().Concurrent, total)
+	speedConcurrency := effectiveConcurrency(config.Get().SpeedConcurrent, config.Get().Concurrent, total)
 	slog.Info(fmt.Sprintf("启动流水线: 输入=%d, 并发(测活/媒体/测速)=%d/%d/%d", total, aliveConcurrency, mediaConcurrency, speedConcurrency))
 
 	// showProgress keeps reading pc.progress / pc.available / pc.proxyCount;
@@ -256,7 +272,7 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, error) {
 	speedIn := make(chan pipelineItem, speedConcurrency)
 	collectIn := make(chan pipelineItem, speedConcurrency)
 
-	if config.GlobalConfig.ShuffleTestOrder {
+	if config.Get().ShuffleTestOrder {
 		slog.Info("已打乱节点测试顺序，输出仍保持订阅原序")
 	}
 
@@ -293,9 +309,15 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, error) {
 	limitHit := false
 	for item := range collectIn {
 		r := item.r
+		// Without speed test, the media stage hands off its client here.
+		// With speed test it was already closed and cleared by the speed worker.
+		if r.client != nil {
+			r.client.Close()
+			r.client = nil
+		}
 		out[item.idx] = &r
 		finalPassed++
-		if config.GlobalConfig.SuccessLimit > 0 && finalPassed >= config.GlobalConfig.SuccessLimit && !limitHit {
+		if config.Get().SuccessLimit > 0 && finalPassed >= config.Get().SuccessLimit && !limitHit {
 			limitHit = true
 			cancel()
 		}
@@ -304,7 +326,7 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, error) {
 	pauseProgress()
 
 	if limitHit {
-		slog.Warn(fmt.Sprintf("达到成功数量限制: %d，已停止流水线", config.GlobalConfig.SuccessLimit))
+		slog.Warn(fmt.Sprintf("达到成功数量限制: %d，已停止流水线", config.Get().SuccessLimit))
 	} else if ctx.Err() != nil {
 		// External cancel (RequestCancel via SIGHUP / HTTP force-close).
 		// Logged here rather than in RequestCancel because emitting it
@@ -332,8 +354,9 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, error) {
 		}
 	}
 
-	if config.GlobalConfig.PrintProgress {
+	if printProgress {
 		done <- true
+		progressActive.Store(false)
 	}
 	Phase.Store(0)
 
@@ -346,7 +369,12 @@ func (pc *ProxyChecker) run(proxies []map[string]any) ([]Result, error) {
 	slog.Info(fmt.Sprintf("可用节点数量: %d", len(pc.results)))
 	slog.Info(fmt.Sprintf("测试总消耗流量: %.3fGB", float64(TotalBytes.Load())/1024/1024/1024))
 
-	pc.checkSubscriptionSuccessRate(proxies)
+	// reliable = 本轮统计完整可用于自动黑名单判定：
+	// 未取消，或虽然触发了 SuccessLimit 但全部输入节点都已收集完毕
+	// （例如 SuccessLimit 恰好等于通过总数，取消实际上没有截断任何节点）。
+	// 外部取消且仍有未收集节点时按不可靠处理，避免把未测完的源误判为低成功率。
+	reliable := ctx.Err() == nil || int(finalPassed) >= total
+	pc.checkSubscriptionSuccessRate(proxies, reliable)
 
 	return pc.results, nil
 }
@@ -369,6 +397,39 @@ type mediaEntry struct {
 type pipelineItem struct {
 	idx int
 	r   Result
+}
+
+// closeResultClient releases the shared ProxyClient on a dropped item. When res
+// is nil, fall back to the client carried by the stage input.
+func closeResultClient(res *Result, fallback *ProxyClient) {
+	if res != nil {
+		if res.client != nil {
+			res.client.Close()
+		}
+		return
+	}
+	if fallback != nil {
+		fallback.Close()
+	}
+}
+
+// drainMediaEntries / drainPipelineItems close clients still queued on cancel,
+// so their watchdog goroutines and proxy connections don't linger until
+// clientLifetime() expires.
+func drainMediaEntries(in <-chan mediaEntry) {
+	for e := range in {
+		if e.a.client != nil {
+			e.a.client.Close()
+		}
+	}
+}
+
+func drainPipelineItems(in <-chan pipelineItem) {
+	for it := range in {
+		if it.r.client != nil {
+			it.r.client.Close()
+		}
+	}
 }
 
 // ======= Pipeline stages =======
@@ -394,7 +455,7 @@ func pipelineDispatch(ctx context.Context, proxies []map[string]any, out chan<- 
 	for i := range order {
 		order[i] = i
 	}
-	if config.GlobalConfig.ShuffleTestOrder {
+	if config.Get().ShuffleTestOrder {
 		rand.Shuffle(len(order), func(a, b int) { order[a], order[b] = order[b], order[a] })
 	}
 
@@ -433,6 +494,9 @@ func (pc *ProxyChecker) startAliveWorkers(ctx context.Context, n int, in <-chan 
 				pc.incrementAvailable()
 				select {
 				case <-ctx.Done():
+					if r.client != nil {
+						r.client.Close()
+					}
 					return
 				case out <- mediaEntry{idx: t.idx, a: *r}:
 				}
@@ -465,17 +529,26 @@ func (pc *ProxyChecker) startMediaWorkers(
 			defer wg.Done()
 			for entry := range in {
 				if ctx.Err() != nil {
+					if entry.a.client != nil {
+						entry.a.client.Close()
+					}
+					drainMediaEntries(in)
 					return
 				}
 				res := pc.checkMedia(entry.a)
 				MediaDone.Add(1)
 				if res == nil || !MatchesFilter(*res, patterns) {
+					closeResultClient(res, entry.a.client)
 					continue
 				}
 				FilterPassed.Add(1)
 				if hasSpeed {
 					select {
 					case <-ctx.Done():
+						if res.client != nil {
+							res.client.Close()
+						}
+						drainMediaEntries(in)
 						return
 					case speedOut <- pipelineItem{idx: entry.idx, r: *res}:
 					}
@@ -483,6 +556,7 @@ func (pc *ProxyChecker) startMediaWorkers(
 					// last stage — collector always reads collectIn, so the
 					// unconditional send never blocks; guarantees every
 					// filter-passed item ends up in the output.
+					// Client ownership passes to the collector.
 					collectOut <- pipelineItem{idx: entry.idx, r: *res}
 				}
 			}
@@ -509,14 +583,23 @@ func (pc *ProxyChecker) startSpeedWorkers(ctx context.Context, n int, in <-chan 
 			defer wg.Done()
 			for item := range in {
 				if ctx.Err() != nil {
+					if item.r.client != nil {
+						item.r.client.Close()
+					}
+					drainPipelineItems(in)
 					return
 				}
 				updated := pc.checkSpeed(item.r, speedTestURL)
+				// speed is the last stage to use this client, regardless of pass/fail.
+				if item.r.client != nil {
+					item.r.client.Close()
+				}
 				SpeedDone.Add(1)
 				if updated == nil {
 					continue
 				}
 				SpeedOk.Add(1)
+				updated.client = nil // already closed; avoid double-close downstream
 				out <- pipelineItem{idx: item.idx, r: *updated}
 			}
 		}()
@@ -524,24 +607,26 @@ func (pc *ProxyChecker) startSpeedWorkers(ctx context.Context, n int, in <-chan 
 	return &wg
 }
 
-// checkAlive 检测单个代理是否存活
+// checkAlive 检测单个代理是否存活。
+// 存活时把创建的 ProxyClient 交给下游 media / speed 阶段复用，不在此关闭；
+// 未存活或创建失败时立即关闭，避免泄漏。
 func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
 	if os.Getenv("SUB_CHECK_SKIP") != "" {
 		return &aliveResult{Proxy: proxy}
 	}
 
-	httpClient := CreateClient(proxy)
+	httpClient := createProxyClient(proxy)
 	if httpClient == nil {
 		return nil
 	}
-	defer httpClient.Close()
 
 	alive, err := platform.CheckAlive(httpClient.Client)
 	if err != nil || !alive {
+		httpClient.Close()
 		return nil
 	}
 
-	return &aliveResult{Proxy: proxy}
+	return &aliveResult{Proxy: proxy, client: httpClient}
 }
 
 // checkSpeed 对已有的 Result 执行测速。
@@ -555,14 +640,13 @@ func (pc *ProxyChecker) checkSpeed(r Result, speedTestURL string) *Result {
 		return &r
 	}
 
-	httpClient := CreateClient(r.Proxy)
+	httpClient := r.client
 	if httpClient == nil {
 		return nil
 	}
-	defer httpClient.Close()
 
 	speed, _, err := platform.CheckSpeed(httpClient.Client, Bucket, httpClient.BytesRead, speedTestURL)
-	if err != nil || speed < config.GlobalConfig.MinSpeed {
+	if err != nil || speed < config.Get().MinSpeed {
 		return nil
 	}
 
@@ -572,22 +656,22 @@ func (pc *ProxyChecker) checkSpeed(r Result, speedTestURL string) *Result {
 
 // checkMedia 执行流媒体检测和必要的国家查询。
 // 不会丢弃节点,不会修改 proxy["name"];检测结果写入 Result 的结构化字段。
+// 复用 alive 阶段创建的 ProxyClient 并随 Result 传给 speed 阶段；关闭由调用方负责。
 // Counter updates are owned by the caller (media pipeline worker).
 func (pc *ProxyChecker) checkMedia(a aliveResult) *Result {
-	res := &Result{Proxy: a.Proxy}
+	res := &Result{Proxy: a.Proxy, client: a.client}
 
 	if os.Getenv("SUB_CHECK_SKIP") != "" {
 		return res
 	}
 
-	httpClient := CreateClient(a.Proxy)
+	httpClient := a.client
 	if httpClient == nil {
 		return res
 	}
-	defer httpClient.Close()
 
-	if config.GlobalConfig.MediaCheck {
-		mediaTimeout := config.GlobalConfig.MediaCheckTimeout
+	if config.Get().MediaCheck {
+		mediaTimeout := config.Get().MediaCheckTimeout
 		if mediaTimeout <= 0 {
 			mediaTimeout = 10
 		}
@@ -598,7 +682,7 @@ func (pc *ProxyChecker) checkMedia(a aliveResult) *Result {
 
 		// 并行检测所有平台
 		var mediaWg sync.WaitGroup
-		for _, plat := range config.GlobalConfig.Platforms {
+		for _, plat := range config.Get().Platforms {
 			switch plat {
 			case "openai":
 				mediaWg.Add(1)
@@ -683,7 +767,7 @@ func (pc *ProxyChecker) checkMedia(a aliveResult) *Result {
 	}
 
 	// 如果没有通过 iprisk 得到 Country，而 RenameNode 开启，则显式查一次国家
-	if res.Country == "" && config.GlobalConfig.RenameNode {
+	if res.Country == "" && config.Get().RenameNode {
 		country, _ := proxyutils.GetProxyCountry(httpClient.Client)
 		res.Country = country
 	}
@@ -691,10 +775,29 @@ func (pc *ProxyChecker) checkMedia(a aliveResult) *Result {
 	return res
 }
 
-// pauseProgress 暂停进度条并换行，确保后续日志不会与进度条混在一行
+// ackProgressPaused 由渲染 goroutine 调用，确认已停在当前帧、不再输出。
+func ackProgressPaused() {
+	select {
+	case progressPauseAck <- struct{}{}:
+	default:
+	}
+}
+
+// pauseProgress 暂停进度条并换行，确保后续日志不会与进度条混在一行。
+// 通过 Req/Ack 与渲染 goroutine 握手，取代固定 sleep：既不用等满一个帧周期，
+// 也不会因 sleep 短于帧间隔而抢在最后一帧之前输出日志。
 func pauseProgress() {
 	progressPaused.Store(true)
-	time.Sleep(150 * time.Millisecond) // 等待进度条goroutine停止输出
+	if progressActive.Load() {
+		select {
+		case progressPauseReq <- struct{}{}:
+		default:
+		}
+		select {
+		case <-progressPauseAck:
+		case <-time.After(2 * time.Second): // 兜底，避免渲染 goroutine 未启动时卡死
+		}
+	}
 	if progressRendered.Load() {
 		fmt.Println()                 // 仅在进度条实际输出过时才换行
 		progressRendered.Store(false) // 标记换行已收尾,避免后续 done 信号重复换行
@@ -703,6 +806,15 @@ func pauseProgress() {
 
 // resumeProgress 恢复进度条显示
 func resumeProgress() {
+	// 清空上一轮的握手信号，避免残留的 Ack 让本次 pauseProgress 提前返回。
+	select {
+	case <-progressPauseReq:
+	default:
+	}
+	select {
+	case <-progressPauseAck:
+	default:
+	}
 	progressRendered.Store(false)
 	progressPaused.Store(false)
 }
@@ -736,8 +848,9 @@ func (pc *ProxyChecker) resetPhaseCounters(count int) {
 	SpeedOk.Store(0)
 }
 
-// checkSubscriptionSuccessRate 检查订阅成功率并发出警告
-func (pc *ProxyChecker) checkSubscriptionSuccessRate(allProxies []map[string]any) {
+// checkSubscriptionSuccessRate 检查订阅成功率并发出警告。
+// reliable=false 时（本轮检测被提前取消）不会触发订阅源自动黑名单判定。
+func (pc *ProxyChecker) checkSubscriptionSuccessRate(allProxies []map[string]any, reliable bool) {
 	// 统计每个订阅的节点总数和成功数
 	subStats := make(map[string]struct {
 		total   int
@@ -777,7 +890,7 @@ func (pc *ProxyChecker) checkSubscriptionSuccessRate(allProxies []map[string]any
 			successRate := float32(stats.success) / float32(stats.total)
 
 			// 如果成功率低于x，发出警告
-			if successRate < config.GlobalConfig.SuccessRate {
+			if successRate < config.Get().SuccessRate {
 				slog.Warn(fmt.Sprintf("订阅成功率过低: %s", subUrl),
 					"总节点数", stats.total,
 					"成功节点数", stats.success,
@@ -790,6 +903,13 @@ func (pc *ProxyChecker) checkSubscriptionSuccessRate(allProxies []map[string]any
 			}
 		}
 	}
+
+	// 把本轮统计交给 proxy 包更新自动黑名单状态（未开启时内部直接返回）。
+	roundStats := make(map[string]proxyutils.SubStats, len(subStats))
+	for subUrl, stats := range subStats {
+		roundStats[subUrl] = proxyutils.SubStats{Total: stats.total, Success: stats.success}
+	}
+	proxyutils.FinishSubRound(roundStats, reliable)
 }
 
 // statsConn wraps net.Conn to count bytes read and apply rate limiting
@@ -800,16 +920,23 @@ type statsConn struct {
 }
 
 func (c *statsConn) Read(b []byte) (n int, err error) {
-	// 速度限制（全局）
-	if c.bucket != nil {
-		c.bucket.Wait(int64(len(b)))
-	}
-
 	n, err = c.Conn.Read(b)
-	atomic.AddUint64(c.bytesRead, uint64(n))
+	// 按实际读取到的字节数限速与计数，而不是按缓冲区容量 len(b)：
+	// 否则一次只读到少量字节也会扣掉整个缓冲区的令牌，导致全局限速远严于配置值。
+	if n > 0 {
+		if c.bucket != nil {
+			c.bucket.Wait(int64(n))
+		}
+		atomic.AddUint64(c.bytesRead, uint64(n))
+	}
 
 	return n, err
 }
+
+// createProxyClient is a seam so tests can substitute a lightweight
+// ProxyClient (no real proxy stack) and exercise the shared-client lifecycle
+// end to end. Production always points at CreateClient.
+var createProxyClient = CreateClient
 
 // CreateClient creates and returns an http.Client with a Close function
 type ProxyClient struct {
@@ -858,7 +985,7 @@ func CreateClient(mapping map[string]any) *ProxyClient {
 	ctx, cancel := context.WithCancel(context.Background())
 	pc := &ProxyClient{
 		Client: &http.Client{
-			Timeout:   time.Duration(config.GlobalConfig.Timeout) * time.Millisecond,
+			Timeout:   time.Duration(config.Get().Timeout) * time.Millisecond,
 			Transport: baseTransport,
 		},
 		proxy:     proxy,
@@ -873,9 +1000,9 @@ func CreateClient(mapping map[string]any) *ProxyClient {
 // clientLifetime is a hang backstop, not a request timeout:
 // 10x the largest per-request timeout, at least 10 minutes.
 func clientLifetime() time.Duration {
-	d := time.Duration(config.GlobalConfig.Timeout) * time.Millisecond
-	d = max(d, time.Duration(config.GlobalConfig.MediaCheckTimeout)*time.Second)
-	d = max(d, time.Duration(config.GlobalConfig.DownloadTimeout)*time.Second)
+	d := time.Duration(config.Get().Timeout) * time.Millisecond
+	d = max(d, time.Duration(config.Get().MediaCheckTimeout)*time.Second)
+	d = max(d, time.Duration(config.Get().DownloadTimeout)*time.Second)
 	return max(10*d, 10*time.Minute)
 }
 
@@ -935,5 +1062,6 @@ func (pc *ProxyClient) Close() {
 
 	if pc.BytesRead != nil {
 		TotalBytes.Add(atomic.LoadUint64(pc.BytesRead))
+		pc.BytesRead = nil
 	}
 }

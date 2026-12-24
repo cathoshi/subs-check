@@ -211,6 +211,8 @@ sub-urls-concurrent: 20
 # 获取订阅时使用的UA；如果设置random将会使用随机UA获取订阅
 # sub-urls-get-ua: "random"
 sub-urls-get-ua: "clash.meta (https://github.com/beck-8/subs-check)"
+# 是否跳过订阅站 TLS 证书校验；默认 false(校验)，仅遇到自签证书时按需开启
+# sub-urls-skip-tls-verify: true
 # Github Proxy，获取订阅使用，结尾要带的 /
 # github-proxy: "https://ghfast.top/"
 github-proxy: ""
@@ -221,6 +223,34 @@ github-proxy: ""
 proxy: ""
 # 符合条件节点数量的占比，低于此值会将订阅链接打印出来，用于排查质量差的订阅
 success-rate: 0
+
+# ===== 订阅源黑名单 =====
+# 命中的订阅源不再参与每轮检测（本地 sub-urls 与远程 sub-urls-remote 展开的源都会过滤）。
+# 匹配按规范化后的地址进行：兼容 ghproxy 前缀、refs/heads、尾斜杠、引号、#备注 等差异。
+# 手动黑名单优先级最高（白名单也不能豁免手动黑名单）。
+sub-blacklist:
+  # - https://example.com/sub-a.yaml
+# 可选：手动黑名单文件，每行一个 URL，# 开头为注释；相对路径按配置文件所在目录解析。
+# 热重载立即生效。
+sub-blacklist-file: ""
+# 订阅源白名单：豁免「自动拉黑」（手动黑名单仍然优先）。
+sub-whitelist:
+  # - https://example.com/sub-b.yaml
+# 自动拉黑：依据每轮检测的订阅成功率自动淘汰，默认关闭。
+# 状态保存在缓存目录（结果/导出缓存旁边）的 sub-blacklist.json，删除该文件即可复位。
+# 修改 state-file 需要重启；其余字段热重载立即生效。
+sub-blacklist-auto:
+  enable: false
+  # 成功率低于该值算一轮失败（0~1）
+  max-success-rate: 0.1
+  # 最小样本节点数：去重后节点数不足则本轮不下结论
+  min-nodes: 5
+  # 连续失败轮数达到该值即拉黑；拉黑后按 cooldown 冷却，冷却到期自动重试一次
+  fail-rounds: 3
+  # 冷却时长（Go duration 语法，如 12h、24h）；"0s" 表示永久拉黑不重试
+  cooldown: 24h
+  # 状态文件路径；留空 = 缓存目录/sub-blacklist.json；相对路径按配置目录解析
+  state-file: ""
 
 # 是否允许 IPv6/AAAA 解析和连接
 ipv6: true

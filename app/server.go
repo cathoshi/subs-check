@@ -43,13 +43,13 @@ func (app *App) initHttpServer() error {
 	// 启动HTTP服务器
 	go func() {
 		for {
-			if err := router.Run(config.GlobalConfig.ListenPort); err != nil {
+			if err := router.Run(config.Get().ListenPort); err != nil {
 				slog.Error(fmt.Sprintf("HTTP服务器启动失败，正在重启中: %v", err))
 			}
 			time.Sleep(30 * time.Second)
 		}
 	}()
-	slog.Info("HTTP服务器启动", "port", config.GlobalConfig.ListenPort)
+	slog.Info("HTTP服务器启动", "port", config.Get().ListenPort)
 	return nil
 }
 
@@ -79,20 +79,25 @@ func (app *App) newRouter() (*gin.Engine, error) {
 	// Not under /sub/, which would conflict with the static route above.
 	router.GET("/export/:target", app.exportHandler)
 
-	// pprof 路由，空闲时不消耗性能
-	pprof.Register(router)
-
 	// 根据配置决定是否启用Web控制面板
-	if config.GlobalConfig.EnableWebUI {
-		if config.GlobalConfig.APIKey == "" {
-			if apiKey := os.Getenv("API_KEY"); apiKey != "" {
-				config.GlobalConfig.APIKey = apiKey
-			} else {
-				config.GlobalConfig.APIKey = GenerateSimpleKey()
-				slog.Warn("未设置api-key，已生成一个随机api-key", "api-key", config.GlobalConfig.APIKey)
+	if config.Get().EnableWebUI {
+		if config.Get().APIKey == "" {
+			var generated bool
+			config.Mutate(func(c *config.Config) {
+				if apiKey := os.Getenv("API_KEY"); apiKey != "" {
+					c.APIKey = apiKey
+				} else {
+					c.APIKey = GenerateSimpleKey()
+					generated = true
+				}
+			})
+			if generated {
+				// 自动生成的随机 key 必须让用户能拿到才能登录，此处是唯一明文出口；
+				// 并提示用户配置固定 key，避免长期依赖随机值。
+				slog.Warn("未设置api-key，已生成随机api-key（重启会变化，建议在配置文件中设置 api-key 固定）", "api-key", config.Get().APIKey)
 			}
 		}
-		slog.Info("启用Web控制面板", "path", "http://ip:port/admin", "api-key", config.GlobalConfig.APIKey)
+		slog.Info("启用Web控制面板", "path", "http://ip:port/admin", "api-key", maskAPIKey(config.Get().APIKey))
 
 		// 设置模板加载 - 只有在启用Web控制面板时才加载
 		router.SetHTMLTemplate(template.Must(template.New("").ParseFS(configFS, "templates/*.html")))
@@ -106,7 +111,7 @@ func (app *App) newRouter() (*gin.Engine, error) {
 
 		// API路由
 		api := router.Group("/api")
-		api.Use(app.authMiddleware(config.GlobalConfig.APIKey)) // 添加认证中间件
+		api.Use(app.authMiddleware(config.Get().APIKey)) // 添加认证中间件
 		{
 			// 配置相关API
 			api.GET("/config", app.getConfig)
@@ -127,6 +132,10 @@ func (app *App) newRouter() (*gin.Engine, error) {
 			api.GET("/export", app.getExportStatus)
 			api.POST("/export/:target", app.generateExport)
 			api.DELETE("/export/:target", app.disableExport)
+
+			// pprof  profiling 路由挂在鉴权组内，避免未鉴权公网暴露运行时堆栈；
+			// 仅在启用 Web 面板时注册，空闲时不消耗性能。
+			pprof.RouteRegister(api)
 		}
 
 		// 配置页面
@@ -325,7 +334,7 @@ func (app *App) getStatus(c *gin.Context) {
 		"phase":        check.Phase.Load(),
 		"phaseResults": phaseResults,
 		"pipeline":     pipeline,
-		"hasSpeedTest": config.GlobalConfig.SpeedTestUrl != "",
+		"hasSpeedTest": config.Get().SpeedTestUrl != "",
 	})
 }
 
@@ -426,6 +435,20 @@ func ReadLastNLines(filePath string, n int) ([]string, error) {
 		lines[i] = strings.TrimRight(line, "\r")
 	}
 	return lines, nil
+}
+
+// maskAPIKey 脱敏 api-key 用于日志输出，避免用户配置的长期凭证明文落日志。
+// 保留首尾各 2 个字符，中间以 *** 代替；短 key 全部打码。
+func maskAPIKey(key string) string {
+	r := []rune(key)
+	n := len(r)
+	if n == 0 {
+		return ""
+	}
+	if n <= 4 {
+		return strings.Repeat("*", n)
+	}
+	return string(r[:2]) + "***" + string(r[n-2:])
 }
 
 func GenerateSimpleKey() string {

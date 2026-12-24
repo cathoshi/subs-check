@@ -128,11 +128,13 @@ var BaseURL string
 // already logged.
 func UpdateSubStore(yamlData []byte) error {
 	// 调试的时候等一等node启动
-	if os.Getenv("SUB_CHECK_SKIP") != "" && config.GlobalConfig.SubStorePort != "" {
+	if os.Getenv("SUB_CHECK_SKIP") != "" && config.Get().SubStorePort != "" {
 		time.Sleep(time.Second * 1)
 	}
 	// 处理用户输入的格式
-	config.GlobalConfig.SubStorePort = formatPort(config.GlobalConfig.SubStorePort)
+	config.Mutate(func(c *config.Config) {
+		c.SubStorePort = formatPort(c.SubStorePort)
+	})
 	// 设置基础URL
 	BaseURL = SubStoreBaseURL()
 
@@ -143,7 +145,7 @@ func UpdateSubStore(yamlData []byte) error {
 			return err
 		}
 	}
-	if config.GlobalConfig.MihomoOverwriteUrl == "" {
+	if config.Get().MihomoOverwriteUrl == "" {
 		slog.Error("mihomo覆写订阅url未设置")
 		return fmt.Errorf("mihomo覆写订阅url未设置")
 	}
@@ -153,19 +155,19 @@ func UpdateSubStore(yamlData []byte) error {
 			slog.Error(fmt.Sprintf("创建mihomo配置文件失败: %v", err))
 			return err
 		}
-		mihomoOverwriteUrl = config.GlobalConfig.MihomoOverwriteUrl
+		mihomoOverwriteUrl = config.Get().MihomoOverwriteUrl
 	}
 	if err := updateSub(yamlData); err != nil {
 		slog.Error(fmt.Sprintf("更新sub配置文件失败: %v", err))
 		return err
 	}
-	if config.GlobalConfig.MihomoOverwriteUrl != mihomoOverwriteUrl {
+	if config.Get().MihomoOverwriteUrl != mihomoOverwriteUrl {
 		if err := updatefile(); err != nil {
 			// The sub is already updated; only the overwrite file failed.
 			slog.Error(fmt.Sprintf("更新mihomo配置文件失败: %v", err))
 			return nil
 		}
-		mihomoOverwriteUrl = config.GlobalConfig.MihomoOverwriteUrl
+		mihomoOverwriteUrl = config.Get().MihomoOverwriteUrl
 	}
 	slog.Info("substore更新完成")
 	return nil
@@ -274,7 +276,7 @@ func createfile() error {
 			{
 				Type: "Script Operator",
 				Args: scriptArgs{
-					Content: WarpUrl(config.GlobalConfig.MihomoOverwriteUrl),
+					Content: WarpUrl(config.Get().MihomoOverwriteUrl),
 					Mode:    "link",
 				},
 				CustomName: overwriteOpMarker,
@@ -326,7 +328,7 @@ func updatefile() error {
 		return fmt.Errorf("获取mihomo配置文件失败")
 	}
 
-	newContent := WarpUrl(config.GlobalConfig.MihomoOverwriteUrl)
+	newContent := WarpUrl(config.Get().MihomoOverwriteUrl)
 	process := result.Data.Process
 	found := false
 	changed := false
@@ -411,9 +413,9 @@ func formatPort(port string) string {
 // SubStoreBaseURL returns the local sub-store address. Unlike BaseURL, it does
 // not depend on UpdateSubStore having run.
 func SubStoreBaseURL() string {
-	u := "http://127.0.0.1" + formatPort(config.GlobalConfig.SubStorePort)
-	if config.GlobalConfig.SubStorePath != "" {
-		u += config.GlobalConfig.SubStorePath
+	u := "http://127.0.0.1" + formatPort(config.Get().SubStorePort)
+	if config.Get().SubStorePath != "" {
+		u += config.Get().SubStorePath
 	}
 	return u
 }
@@ -423,7 +425,7 @@ func WarpUrl(url string) string {
 
 	// 如果url中以https://raw.githubusercontent.com开头，那么就使用github代理
 	if strings.HasPrefix(url, "https://raw.githubusercontent.com") {
-		return config.GlobalConfig.GithubProxy + url
+		return config.Get().GithubProxy + url
 	}
 	return url
 }

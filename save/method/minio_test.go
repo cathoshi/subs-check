@@ -13,11 +13,11 @@ import (
 )
 
 func TestUploadToS3(t *testing.T) {
-	config.GlobalConfig.S3Endpoint = "127.0.0.1:9000"
-	config.GlobalConfig.S3AccessID = "123"
-	config.GlobalConfig.S3SecretKey = "123"
-	config.GlobalConfig.S3Bucket = "public"
-	config.GlobalConfig.S3UseSSL = false
+	config.Get().S3Endpoint = "127.0.0.1:9000"
+	config.Get().S3AccessID = "123"
+	config.Get().S3SecretKey = "123"
+	config.Get().S3Bucket = "public"
+	config.Get().S3UseSSL = false
 	type args struct {
 		data     []byte
 		filename string

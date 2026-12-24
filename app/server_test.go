@@ -137,6 +137,22 @@ func TestReadLastNLines_SpansChunkBoundary(t *testing.T) {
 	}
 }
 
+func TestMaskAPIKey(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"", ""},
+		{"a", "*"},
+		{"abcd", "****"},
+		{"123456", "12***56"},
+		{"my-secret-api-key", "my***ey"},
+		{"中文密钥测试", "中文***测试"},
+	}
+	for _, tc := range tests {
+		if got := maskAPIKey(tc.in); got != tc.want {
+			t.Errorf("maskAPIKey(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 // itoa avoids importing strconv for a single use.
 func itoa(n int) string {
 	if n == 0 {

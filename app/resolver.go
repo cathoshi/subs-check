@@ -27,10 +27,12 @@ var defaultBootstrapNameservers = []string{
 //	nameserver         → default-nameserver
 //	proxy-server-nameserver → nameserver
 func initResolver() error {
-	c := &config.GlobalConfig.DNS
+	// 在副本上规范化 DNS 配置，避免原地修改已发布的配置快照；
+	// 完成后通过 config.Mutate 原子写回，保持原有回写语义。
+	c := config.Get().DNS
 
 	// The global IPv6 toggle applies to both the system and custom resolvers.
-	resolver.DisableIPv6 = !config.GlobalConfig.IPv6
+	resolver.DisableIPv6 = !config.Get().IPv6
 
 	if !c.Enable {
 		return nil
@@ -50,6 +52,7 @@ func initResolver() error {
 	if len(c.ProxyServerNameserver) == 0 {
 		c.ProxyServerNameserver = c.Nameserver
 	}
+	config.Mutate(func(cfg *config.Config) { cfg.DNS = c })
 
 	main, err := parseNameservers(c.Nameserver, "nameserver")
 	if err != nil {
@@ -68,7 +71,7 @@ func initResolver() error {
 		Main:        main,
 		Default:     def,
 		ProxyServer: proxySrv,
-		IPv6:        config.GlobalConfig.IPv6,
+		IPv6:        config.Get().IPv6,
 	})
 
 	resolver.DefaultResolver = rs.Resolver
@@ -78,7 +81,7 @@ func initResolver() error {
 		"nameserver", len(main),
 		"proxy-server", len(proxySrv),
 		"default", len(def),
-		"ipv6", config.GlobalConfig.IPv6)
+		"ipv6", config.Get().IPv6)
 	return nil
 }
 

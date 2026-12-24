@@ -38,9 +38,14 @@ func (app *App) loadConfig() error {
 		return fmt.Errorf("读取配置文件失败: %w", err)
 	}
 
-	if err := yaml.Unmarshal(yamlFile, config.GlobalConfig); err != nil {
+	// 每次都从全新默认配置反序列化，再原子替换快照：
+	// 1) 用户从配置里删掉的键会回落到默认值，不再残留旧值；
+	// 2) 不原地修改已发布对象，读侧 config.Get() 与热重载无数据竞争。
+	cfg := config.Default()
+	if err := yaml.Unmarshal(yamlFile, cfg); err != nil {
 		return fmt.Errorf("解析配置文件失败: %w", err)
 	}
+	config.Store(cfg)
 
 	slog.Info("配置文件读取成功")
 	return nil
@@ -91,7 +96,7 @@ func (app *App) initConfigWatcher() error {
 					// 创建新的定时器，延迟100ms执行
 					debounceTimer = time.AfterFunc(100*time.Millisecond, func() {
 						slog.Info("配置文件发生变化，正在重新加载")
-						oldCronExpr := config.GlobalConfig.CronExpression
+						oldCronExpr := config.Get().CronExpression
 						oldInterval := app.interval
 
 						if err := app.loadConfig(); err != nil {
@@ -100,14 +105,14 @@ func (app *App) initConfigWatcher() error {
 						}
 
 						// 检查cron表达式或检测间隔是否变化
-						if oldCronExpr != config.GlobalConfig.CronExpression ||
-							oldInterval != config.GlobalConfig.CheckInterval {
+						if oldCronExpr != config.Get().CronExpression ||
+							oldInterval != config.Get().CheckInterval {
 
 							app.interval = func() int {
-								if config.GlobalConfig.CheckInterval <= 0 {
+								if config.Get().CheckInterval <= 0 {
 									return 1
 								}
-								return config.GlobalConfig.CheckInterval
+								return config.Get().CheckInterval
 							}()
 							slog.Warn("检测设置发生变化，重新配置定时器")
 

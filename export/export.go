@@ -119,7 +119,7 @@ func Lookup(id string) (Target, bool) {
 
 // Enabled reports whether the built-in sub-store is configured.
 func Enabled() bool {
-	return config.GlobalConfig.SubStorePort != ""
+	return config.Get().SubStorePort != ""
 }
 
 // FetchFunc converts the current nodes into the given sub-store platform.

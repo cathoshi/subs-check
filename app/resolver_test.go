@@ -8,6 +8,20 @@ import (
 	"github.com/metacubex/mihomo/component/resolver"
 )
 
+// setTestConfig 在配置副本上应用修改并原子发布，测试结束时恢复原快照；
+// 避免直接改写已发布快照（约定只读）。
+func setTestConfig(t *testing.T, fn func(*config.Config)) {
+	t.Helper()
+	old := *config.Get()
+	cfg := *config.Get()
+	fn(&cfg)
+	config.Store(&cfg)
+	t.Cleanup(func() {
+		restored := old
+		config.Store(&restored)
+	})
+}
+
 func TestParseNameservers(t *testing.T) {
 	cases := []struct {
 		in      string
@@ -66,16 +80,11 @@ func TestParseNameserversLenient(t *testing.T) {
 }
 
 func TestInitResolverFallbacks(t *testing.T) {
-	saved := config.GlobalConfig.DNS
-	savedIPv6 := config.GlobalConfig.IPv6
-	t.Cleanup(func() {
-		config.GlobalConfig.DNS = saved
-		config.GlobalConfig.IPv6 = savedIPv6
-	})
-
 	t.Run("disabled is no-op", func(t *testing.T) {
-		config.GlobalConfig.IPv6 = false
-		config.GlobalConfig.DNS = config.DNSConfig{Enable: false}
+		setTestConfig(t, func(c *config.Config) { c.IPv6 = false })
+		setTestConfig(t, func(c *config.Config) {
+			c.DNS = config.DNSConfig{Enable: false}
+		})
 		if err := initResolver(); err != nil {
 			t.Errorf("disabled init should not error, got %v", err)
 		}
@@ -85,8 +94,10 @@ func TestInitResolverFallbacks(t *testing.T) {
 	})
 
 	t.Run("enabled with all empty falls back to bootstrap defaults", func(t *testing.T) {
-		config.GlobalConfig.IPv6 = true
-		config.GlobalConfig.DNS = config.DNSConfig{Enable: true}
+		setTestConfig(t, func(c *config.Config) { c.IPv6 = true })
+		setTestConfig(t, func(c *config.Config) {
+			c.DNS = config.DNSConfig{Enable: true}
+		})
 		if err := initResolver(); err != nil {
 			t.Fatalf("init failed: %v", err)
 		}
@@ -94,7 +105,7 @@ func TestInitResolverFallbacks(t *testing.T) {
 			t.Errorf("global ipv6=true should enable IPv6 with custom resolver")
 		}
 		// Mutation is in-place; verify both fields filled from defaults via the chain.
-		c := config.GlobalConfig.DNS
+		c := config.Get().DNS
 		if len(c.DefaultNameserver) == 0 {
 			t.Errorf("default-nameserver not filled")
 		}
@@ -107,14 +118,16 @@ func TestInitResolverFallbacks(t *testing.T) {
 	})
 
 	t.Run("only nameserver set fills proxy-server but keeps default-nameserver default", func(t *testing.T) {
-		config.GlobalConfig.DNS = config.DNSConfig{
-			Enable:     true,
-			Nameserver: []string{"https://dns.alidns.com/dns-query"},
-		}
+		setTestConfig(t, func(c *config.Config) {
+			c.DNS = config.DNSConfig{
+				Enable:     true,
+				Nameserver: []string{"https://dns.alidns.com/dns-query"},
+			}
+		})
 		if err := initResolver(); err != nil {
 			t.Fatalf("init failed: %v", err)
 		}
-		c := config.GlobalConfig.DNS
+		c := config.Get().DNS
 		if c.Nameserver[0] != "https://dns.alidns.com/dns-query" {
 			t.Errorf("nameserver overwritten: %v", c.Nameserver)
 		}
@@ -127,10 +140,12 @@ func TestInitResolverFallbacks(t *testing.T) {
 	})
 
 	t.Run("all nameserver entries invalid returns error", func(t *testing.T) {
-		config.GlobalConfig.DNS = config.DNSConfig{
-			Enable:     true,
-			Nameserver: []string{"ftp://example.com"},
-		}
+		setTestConfig(t, func(c *config.Config) {
+			c.DNS = config.DNSConfig{
+				Enable:     true,
+				Nameserver: []string{"ftp://example.com"},
+			}
+		})
 		err := initResolver()
 		if err == nil || !strings.Contains(err.Error(), "全部无效") {
 			t.Errorf("expected all-invalid error, got %v", err)
@@ -138,10 +153,12 @@ func TestInitResolverFallbacks(t *testing.T) {
 	})
 
 	t.Run("all bootstrap IPs invalid returns error", func(t *testing.T) {
-		config.GlobalConfig.DNS = config.DNSConfig{
-			Enable:            true,
-			DefaultNameserver: []string{"223.5.5.511", "dns.alidns.com"},
-		}
+		setTestConfig(t, func(c *config.Config) {
+			c.DNS = config.DNSConfig{
+				Enable:            true,
+				DefaultNameserver: []string{"223.5.5.511", "dns.alidns.com"},
+			}
+		})
 		err := initResolver()
 		if err == nil || !strings.Contains(err.Error(), "全部无效") {
 			t.Errorf("expected 'all invalid' error, got %v", err)
@@ -149,14 +166,16 @@ func TestInitResolverFallbacks(t *testing.T) {
 	})
 
 	t.Run("partial bootstrap IPs valid: skip bad keep good", func(t *testing.T) {
-		config.GlobalConfig.DNS = config.DNSConfig{
-			Enable:            true,
-			DefaultNameserver: []string{"223.5.5.511", "119.29.29.29"},
-		}
+		setTestConfig(t, func(c *config.Config) {
+			c.DNS = config.DNSConfig{
+				Enable:            true,
+				DefaultNameserver: []string{"223.5.5.511", "119.29.29.29"},
+			}
+		})
 		if err := initResolver(); err != nil {
 			t.Fatalf("partial valid should pass, got error: %v", err)
 		}
-		got := config.GlobalConfig.DNS.DefaultNameserver
+		got := config.Get().DNS.DefaultNameserver
 		if len(got) != 1 || got[0] != "119.29.29.29" {
 			t.Errorf("expected only valid IP kept, got %v", got)
 		}
@@ -164,10 +183,12 @@ func TestInitResolverFallbacks(t *testing.T) {
 
 	t.Run("disabled with bad bootstrap is silent", func(t *testing.T) {
 		// When enable=false the field is unused; bad IPs should not error out.
-		config.GlobalConfig.DNS = config.DNSConfig{
-			Enable:            false,
-			DefaultNameserver: []string{"223.5.5.511"},
-		}
+		setTestConfig(t, func(c *config.Config) {
+			c.DNS = config.DNSConfig{
+				Enable:            false,
+				DefaultNameserver: []string{"223.5.5.511"},
+			}
+		})
 		if err := initResolver(); err != nil {
 			t.Errorf("disabled init must ignore bad bootstrap IPs, got %v", err)
 		}
@@ -220,7 +241,9 @@ func TestValidateBootstrapIPs(t *testing.T) {
 			resolver.ProxyServerHostResolver = savedProxy
 		})
 
-		config.GlobalConfig.DNS = config.DNSConfig{Enable: true}
+		setTestConfig(t, func(c *config.Config) {
+			c.DNS = config.DNSConfig{Enable: true}
+		})
 		if err := initResolver(); err != nil {
 			t.Fatalf("init failed: %v", err)
 		}

@@ -30,8 +30,8 @@ func NewLocalSaver() (*LocalSaver, error) {
 	}
 
 	var outputPath string
-	if config.GlobalConfig.OutputDir != "" {
-		outputPath = config.GlobalConfig.OutputDir
+	if config.Get().OutputDir != "" {
+		outputPath = config.Get().OutputDir
 	} else {
 		outputPath = filepath.Join(basePath, outputDirName)
 	}

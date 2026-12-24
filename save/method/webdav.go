@@ -29,9 +29,9 @@ type WebDAVUploader struct {
 func NewWebDAVUploader() *WebDAVUploader {
 	return &WebDAVUploader{
 		client:   &http.Client{Timeout: 30 * time.Second},
-		baseURL:  config.GlobalConfig.WebDAVURL,
-		username: config.GlobalConfig.WebDAVUsername,
-		password: config.GlobalConfig.WebDAVPassword,
+		baseURL:  config.Get().WebDAVURL,
+		username: config.Get().WebDAVUsername,
+		password: config.Get().WebDAVPassword,
 	}
 }
 
@@ -43,13 +43,13 @@ func UploadToWebDAV(yamlData []byte, filename string) error {
 
 // ValiWebDAVConfig 验证WebDAV配置
 func ValiWebDAVConfig() error {
-	if config.GlobalConfig.WebDAVURL == "" {
+	if config.Get().WebDAVURL == "" {
 		return fmt.Errorf("webdav URL未配置")
 	}
-	if config.GlobalConfig.WebDAVUsername == "" {
+	if config.Get().WebDAVUsername == "" {
 		return fmt.Errorf("webdav 用户名未配置")
 	}
-	if config.GlobalConfig.WebDAVPassword == "" {
+	if config.Get().WebDAVPassword == "" {
 		return fmt.Errorf("webdav 密码未配置")
 	}
 	return nil

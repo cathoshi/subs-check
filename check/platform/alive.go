@@ -7,7 +7,7 @@ import (
 )
 
 func CheckAlive(httpClient *http.Client) (bool, error) {
-	resp, err := httpClient.Get(config.GlobalConfig.AliveTestUrl)
+	resp, err := httpClient.Get(config.Get().AliveTestUrl)
 	if err != nil {
 		return false, err
 	}

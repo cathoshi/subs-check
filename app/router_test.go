@@ -17,16 +17,19 @@ import (
 // Registration itself is a check: gin panics on conflicting routes.
 func newTestRouter(t *testing.T) *gin.Engine {
 	t.Helper()
-	oldCfg := *config.GlobalConfig
+	oldCfg := *config.Get()
 	oldResults := save.ResultsPath
 	t.Cleanup(func() {
-		*config.GlobalConfig = oldCfg
+		restored := oldCfg
+		config.Store(&restored)
 		save.ResultsPath = oldResults
 	})
-	config.GlobalConfig.EnableWebUI = true
-	config.GlobalConfig.APIKey = "test-key"
-	config.GlobalConfig.SubStorePort = ""
-	config.GlobalConfig.OutputDir = t.TempDir()
+	cfg := *config.Get()
+	cfg.EnableWebUI = true
+	cfg.APIKey = "test-key"
+	cfg.SubStorePort = ""
+	cfg.OutputDir = t.TempDir()
+	config.Store(&cfg)
 	resultsFile := filepath.Join(t.TempDir(), "results.json")
 	save.ResultsPath = func() string { return resultsFile }
 
@@ -106,6 +109,32 @@ func TestRouter_ExportRoutes(t *testing.T) {
 		w := doRequest(router, tc.method, tc.path, tc.key)
 		if w.Code != tc.want {
 			t.Errorf("%s %s (key=%v): status = %d, want %d, body = %s", tc.method, tc.path, tc.key, w.Code, tc.want, w.Body.String())
+		}
+	}
+}
+
+// TestRouter_PprofRequiresAuth 验证 pprof 不再暴露在公网根路径，
+// 只能经鉴权后的 /api/debug/pprof 访问。
+func TestRouter_PprofRequiresAuth(t *testing.T) {
+	router := newTestRouter(t)
+	tests := []struct {
+		path string
+		key  bool
+		want int
+	}{
+		// 旧的无鉴权路径已移除
+		{"/debug/pprof/", false, http.StatusNotFound},
+		{"/debug/pprof/heap", false, http.StatusNotFound},
+		// 新路径必须带 APIKey
+		{"/api/debug/pprof/", false, http.StatusUnauthorized},
+		{"/api/debug/pprof/heap", false, http.StatusUnauthorized},
+		{"/api/debug/pprof/", true, http.StatusOK},
+		{"/api/debug/pprof/heap", true, http.StatusOK},
+	}
+	for _, tc := range tests {
+		w := doRequest(router, http.MethodGet, tc.path, tc.key)
+		if w.Code != tc.want {
+			t.Errorf("GET %s (key=%v): status = %d, want %d", tc.path, tc.key, w.Code, tc.want)
 		}
 	}
 }

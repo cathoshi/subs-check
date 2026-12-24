@@ -42,13 +42,13 @@ type GistUploader struct {
 
 // NewGistUploader 创建新的 Gist 上传器
 func NewGistUploader() *GistUploader {
-	if config.GlobalConfig.GithubAPIMirror != "" {
-		gistAPIURL = strings.TrimRight(config.GlobalConfig.GithubAPIMirror, "/") + "/gists"
+	if config.Get().GithubAPIMirror != "" {
+		gistAPIURL = strings.TrimRight(config.Get().GithubAPIMirror, "/") + "/gists"
 	}
 	return &GistUploader{
 		client:   &http.Client{Timeout: 30 * time.Second},
-		token:    config.GlobalConfig.GithubToken,
-		id:       config.GlobalConfig.GithubGistID,
+		token:    config.Get().GithubToken,
+		id:       config.Get().GithubGistID,
 		isPublic: false,
 	}
 }
@@ -61,10 +61,10 @@ func UploadToGist(yamlData []byte, filename string) error {
 
 // ValiGistConfig 验证Gist配置
 func ValiGistConfig() error {
-	if config.GlobalConfig.GithubToken == "" {
+	if config.Get().GithubToken == "" {
 		return fmt.Errorf("github token未配置")
 	}
-	if config.GlobalConfig.GithubGistID == "" {
+	if config.Get().GithubGistID == "" {
 		return fmt.Errorf("gist id未配置")
 	}
 	return nil

@@ -13,9 +13,7 @@ import (
 
 func withMediaCheck(t *testing.T, on bool) {
 	t.Helper()
-	old := config.GlobalConfig.MediaCheck
-	config.GlobalConfig.MediaCheck = on
-	t.Cleanup(func() { config.GlobalConfig.MediaCheck = old })
+	setTestConfig(t, func(c *config.Config) { c.MediaCheck = on })
 }
 
 func detailMap(rec NodeRecord) map[string]string {

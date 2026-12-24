@@ -10,6 +10,20 @@ import (
 	"github.com/beck-8/subs-check/config"
 )
 
+// setTestConfig 在配置副本上应用修改并原子发布，测试结束时恢复原快照；
+// 避免直接改写已发布快照（约定只读）。
+func setTestConfig(t *testing.T, fn func(*config.Config)) {
+	t.Helper()
+	old := *config.Get()
+	cfg := *config.Get()
+	fn(&cfg)
+	config.Store(&cfg)
+	t.Cleanup(func() {
+		restored := old
+		config.Store(&restored)
+	})
+}
+
 // ---- marshalProxies ----
 
 func TestMarshalProxies_Normal(t *testing.T) {
@@ -152,7 +166,9 @@ func TestSaveIfNotEmpty_EmptyData(t *testing.T) {
 }
 
 func TestSaveIfNotEmpty_SaverError(t *testing.T) {
-	config.GlobalConfig.SaveMethod = "local"
+	setTestConfig(t, func(c *config.Config) {
+		c.SaveMethod = "local"
+	})
 	saver := func(data []byte, filename string) error {
 		return fmt.Errorf("disk full")
 	}
@@ -164,7 +180,9 @@ func TestSaveIfNotEmpty_SaverError(t *testing.T) {
 // ---- newRemoteSaver ----
 
 func TestNewRemoteSaver_UnknownMethod(t *testing.T) {
-	config.GlobalConfig.SaveMethod = "ftp"
+	setTestConfig(t, func(c *config.Config) {
+		c.SaveMethod = "ftp"
+	})
 	_, err := newRemoteSaver()
 	if err == nil {
 		t.Fatal("expected error for unknown save method")
@@ -175,9 +193,11 @@ func TestNewRemoteSaver_UnknownMethod(t *testing.T) {
 }
 
 func TestNewRemoteSaver_R2MissingConfig(t *testing.T) {
-	config.GlobalConfig.SaveMethod = "r2"
-	config.GlobalConfig.WorkerURL = ""
-	config.GlobalConfig.WorkerToken = ""
+	setTestConfig(t, func(c *config.Config) {
+		c.SaveMethod = "r2"
+		c.WorkerURL = ""
+		c.WorkerToken = ""
+	})
 
 	_, err := newRemoteSaver()
 	if err == nil {
@@ -189,9 +209,11 @@ func TestNewRemoteSaver_R2MissingConfig(t *testing.T) {
 }
 
 func TestNewRemoteSaver_GistMissingConfig(t *testing.T) {
-	config.GlobalConfig.SaveMethod = "gist"
-	config.GlobalConfig.GithubToken = ""
-	config.GlobalConfig.GithubGistID = ""
+	setTestConfig(t, func(c *config.Config) {
+		c.SaveMethod = "gist"
+		c.GithubToken = ""
+		c.GithubGistID = ""
+	})
 
 	_, err := newRemoteSaver()
 	if err == nil {
@@ -203,8 +225,10 @@ func TestNewRemoteSaver_GistMissingConfig(t *testing.T) {
 }
 
 func TestNewRemoteSaver_WebDAVMissingConfig(t *testing.T) {
-	config.GlobalConfig.SaveMethod = "webdav"
-	config.GlobalConfig.WebDAVURL = ""
+	setTestConfig(t, func(c *config.Config) {
+		c.SaveMethod = "webdav"
+		c.WebDAVURL = ""
+	})
 
 	_, err := newRemoteSaver()
 	if err == nil {
@@ -216,8 +240,10 @@ func TestNewRemoteSaver_WebDAVMissingConfig(t *testing.T) {
 }
 
 func TestNewRemoteSaver_S3MissingConfig(t *testing.T) {
-	config.GlobalConfig.SaveMethod = "s3"
-	config.GlobalConfig.S3Endpoint = ""
+	setTestConfig(t, func(c *config.Config) {
+		c.SaveMethod = "s3"
+		c.S3Endpoint = ""
+	})
 
 	_, err := newRemoteSaver()
 	if err == nil {
@@ -229,9 +255,11 @@ func TestNewRemoteSaver_S3MissingConfig(t *testing.T) {
 }
 
 func TestNewRemoteSaver_R2ValidConfig(t *testing.T) {
-	config.GlobalConfig.SaveMethod = "r2"
-	config.GlobalConfig.WorkerURL = "https://worker.example.com"
-	config.GlobalConfig.WorkerToken = "test-token"
+	setTestConfig(t, func(c *config.Config) {
+		c.SaveMethod = "r2"
+		c.WorkerURL = "https://worker.example.com"
+		c.WorkerToken = "test-token"
+	})
 
 	saver, err := newRemoteSaver()
 	if err != nil {
@@ -243,9 +271,11 @@ func TestNewRemoteSaver_R2ValidConfig(t *testing.T) {
 }
 
 func TestNewRemoteSaver_GistValidConfig(t *testing.T) {
-	config.GlobalConfig.SaveMethod = "gist"
-	config.GlobalConfig.GithubToken = "ghp_test"
-	config.GlobalConfig.GithubGistID = "abc123"
+	setTestConfig(t, func(c *config.Config) {
+		c.SaveMethod = "gist"
+		c.GithubToken = "ghp_test"
+		c.GithubGistID = "abc123"
+	})
 
 	saver, err := newRemoteSaver()
 	if err != nil {
@@ -257,10 +287,12 @@ func TestNewRemoteSaver_GistValidConfig(t *testing.T) {
 }
 
 func TestNewRemoteSaver_WebDAVValidConfig(t *testing.T) {
-	config.GlobalConfig.SaveMethod = "webdav"
-	config.GlobalConfig.WebDAVURL = "https://dav.example.com"
-	config.GlobalConfig.WebDAVUsername = "user"
-	config.GlobalConfig.WebDAVPassword = "pass"
+	setTestConfig(t, func(c *config.Config) {
+		c.SaveMethod = "webdav"
+		c.WebDAVURL = "https://dav.example.com"
+		c.WebDAVUsername = "user"
+		c.WebDAVPassword = "pass"
+	})
 
 	saver, err := newRemoteSaver()
 	if err != nil {
@@ -272,11 +304,13 @@ func TestNewRemoteSaver_WebDAVValidConfig(t *testing.T) {
 }
 
 func TestNewRemoteSaver_S3ValidConfig(t *testing.T) {
-	config.GlobalConfig.SaveMethod = "s3"
-	config.GlobalConfig.S3Endpoint = "s3.example.com"
-	config.GlobalConfig.S3AccessID = "access"
-	config.GlobalConfig.S3SecretKey = "secret"
-	config.GlobalConfig.S3Bucket = "bucket"
+	setTestConfig(t, func(c *config.Config) {
+		c.SaveMethod = "s3"
+		c.S3Endpoint = "s3.example.com"
+		c.S3AccessID = "access"
+		c.S3SecretKey = "secret"
+		c.S3Bucket = "bucket"
+	})
 
 	saver, err := newRemoteSaver()
 	if err != nil {

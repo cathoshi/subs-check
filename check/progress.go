@@ -54,8 +54,11 @@ func (pc *ProxyChecker) showProgressANSI(done chan bool) {
 				progressRendered.Store(false)
 			}
 			return
+		case <-progressPauseReq:
+			ackProgressPaused()
 		case <-ticker.C:
 			if progressPaused.Load() {
+				ackProgressPaused()
 				continue
 			}
 			if ProxyCount.Load() == 0 {
@@ -83,8 +86,14 @@ func (pc *ProxyChecker) showProgressLog(done chan bool) {
 		select {
 		case <-done:
 			return
+		case <-progressPauseReq:
+			ackProgressPaused()
 		case <-ticker.C:
-			if progressPaused.Load() || ProxyCount.Load() == 0 {
+			if progressPaused.Load() {
+				ackProgressPaused()
+				continue
+			}
+			if ProxyCount.Load() == 0 {
 				continue
 			}
 			slog.Info(pc.formatPipelineOneLine())
@@ -96,8 +105,8 @@ func (pc *ProxyChecker) showProgressLog(done chan bool) {
 // (2 without speed test, 3 with). Each line is prefixed by \x1b[2K (erase
 // line) so varying-width numbers don't leave stale chars.
 func (pc *ProxyChecker) renderFrame() int {
-	hasSpeed := config.GlobalConfig.SpeedTestUrl != ""
-	limit := config.GlobalConfig.SuccessLimit
+	hasSpeed := config.Get().SpeedTestUrl != ""
+	limit := config.Get().SuccessLimit
 
 	aliveTotal := ProxyCount.Load()
 	aliveDone := Progress.Load()
@@ -155,7 +164,7 @@ func formatStageLine(name string, done, total uint32, passLabel string, pass uin
 // formatPipelineOneLine collapses pipeline state into a single info line,
 // used by the non-tty log renderer.
 func (pc *ProxyChecker) formatPipelineOneLine() string {
-	hasSpeed := config.GlobalConfig.SpeedTestUrl != ""
+	hasSpeed := config.Get().SpeedTestUrl != ""
 	aliveTotal := ProxyCount.Load()
 	aliveDone := Progress.Load()
 	aliveOk := Available.Load()

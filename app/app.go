@@ -70,25 +70,25 @@ func (app *App) Initialize() error {
 	}
 
 	// 从配置文件中读取代理，设置代理
-	if config.GlobalConfig.Proxy != "" {
-		os.Setenv("HTTP_PROXY", config.GlobalConfig.Proxy)
-		os.Setenv("HTTPS_PROXY", config.GlobalConfig.Proxy)
+	if config.Get().Proxy != "" {
+		os.Setenv("HTTP_PROXY", config.Get().Proxy)
+		os.Setenv("HTTPS_PROXY", config.Get().Proxy)
 	}
 
 	app.interval = func() int {
-		if config.GlobalConfig.CheckInterval <= 0 {
+		if config.Get().CheckInterval <= 0 {
 			return 1
 		}
-		return config.GlobalConfig.CheckInterval
+		return config.Get().CheckInterval
 	}()
 
-	if config.GlobalConfig.ListenPort != "" {
+	if config.Get().ListenPort != "" {
 		if err := app.initHttpServer(); err != nil {
 			return fmt.Errorf("初始化HTTP服务器失败: %w", err)
 		}
 	}
 
-	if config.GlobalConfig.SubStorePort != "" {
+	if config.Get().SubStorePort != "" {
 		go assets.RunSubStoreService()
 		// 求等吗得，日志会按预期顺序输出
 		time.Sleep(500 * time.Millisecond)
@@ -118,7 +118,7 @@ func (app *App) Run() {
 	app.setTimer()
 
 	// 仅在cron表达式为空时，首次启动立即执行检测
-	if config.GlobalConfig.CronExpression != "" {
+	if config.Get().CronExpression != "" {
 		slog.Warn("使用cron表达式，首次启动不立即执行检测")
 	} else {
 		app.triggerCheck()
@@ -148,15 +148,15 @@ func (app *App) setTimer() {
 	}
 
 	// 检查是否设置了cron表达式
-	if config.GlobalConfig.CronExpression != "" {
-		slog.Info(fmt.Sprintf("使用cron表达式: %s", config.GlobalConfig.CronExpression))
+	if config.Get().CronExpression != "" {
+		slog.Info(fmt.Sprintf("使用cron表达式: %s", config.Get().CronExpression))
 		app.cron = cron.New()
-		_, err := app.cron.AddFunc(config.GlobalConfig.CronExpression, func() {
+		_, err := app.cron.AddFunc(config.Get().CronExpression, func() {
 			app.triggerCheck()
 		})
 		if err != nil {
 			slog.Error(fmt.Sprintf("cron表达式 '%s' 解析失败: %v，将使用检查间隔时间",
-				config.GlobalConfig.CronExpression, err))
+				config.Get().CronExpression, err))
 			// 使用间隔时间
 			app.useIntervalTimer()
 		} else {
@@ -204,10 +204,13 @@ func (app *App) triggerCheck() {
 		return
 	}
 	defer app.checking.Store(false)
+	defer debug.FreeOSMemory()
 
 	if err := app.checkProxies(); err != nil {
-		slog.Error(fmt.Sprintf("检测代理失败: %v", err))
-		os.Exit(1)
+		// 常驻服务不应因单轮检测失败(如订阅临时不可用)直接退出进程；
+		// 记录错误并跳过本轮，等待定时器/cron 的下一次触发。
+		slog.Error(fmt.Sprintf("检测代理失败，本轮跳过: %v", err))
+		return
 	}
 
 	// 检测完成后显示下次检查时间
@@ -224,21 +227,19 @@ func (app *App) triggerCheck() {
 			slog.Info(fmt.Sprintf("下次检查时间: %s", nextTime.Format("2006-01-02 15:04:05")))
 		}
 	}
-	debug.FreeOSMemory()
 }
 
 // checkProxies 执行代理检测
 func (app *App) checkProxies() error {
-	slog.Info("开始准备检测代理", "进度展示", config.GlobalConfig.PrintProgress)
+	slog.Info("开始准备检测代理", "进度展示", config.Get().PrintProgress)
 
 	// 加载历史可用节点到待测队列
-	if config.GlobalConfig.KeepDays > 0 {
-		if hp := save.LoadHistoryProxies(); len(hp) > 0 {
-			config.GlobalProxies = append(config.GlobalProxies, hp...)
-		}
+	var historyProxies []map[string]any
+	if config.Get().KeepDays > 0 {
+		historyProxies = save.LoadHistoryProxies()
 	}
 
-	results, err := check.Check()
+	results, err := check.Check(historyProxies)
 	if err != nil {
 		return fmt.Errorf("检测代理失败: %w", err)
 	}

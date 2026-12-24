@@ -6,8 +6,11 @@ import (
 	"strings"
 )
 
-// cacheDir is set once at startup; see SetCacheDir.
-var cacheDir string
+// cacheDir / configDir are set once at startup; see SetCacheDir.
+var (
+	cacheDir  string
+	configDir string
+)
 
 // SetCacheDir derives the private cache dir (results snapshot, export cache) from
 // the config file: <config dir>/cache/<config name>. Deployments already persist
@@ -18,7 +21,17 @@ func SetCacheDir(configPath string) {
 		configPath = abs
 	}
 	name := strings.TrimSuffix(filepath.Base(configPath), filepath.Ext(configPath))
-	cacheDir = filepath.Join(filepath.Dir(configPath), "cache", name)
+	configDir = filepath.Dir(configPath)
+	cacheDir = filepath.Join(configDir, "cache", name)
+}
+
+// ConfigDir returns the directory holding the config file, used to resolve
+// relative paths configured by the user (e.g. sub-blacklist-file, state-file).
+func ConfigDir() string {
+	if configDir == "" {
+		return filepath.Join(GetExecutablePath(), "config")
+	}
+	return configDir
 }
 
 // CacheDir returns the dir chosen by SetCacheDir, or the one for the default

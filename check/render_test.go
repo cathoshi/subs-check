@@ -8,13 +8,15 @@ import (
 	proxyutils "github.com/beck-8/subs-check/proxy"
 )
 
-// withConfig 临时替换 config.GlobalConfig 的内容,测试结束后还原。
-// GlobalConfig 是 *Config 指针,这里通过指针解引用赋值,保证持有同一指针的代码照常工作。
+// withConfig 临时替换当前配置快照,测试结束后还原。
 func withConfig(t *testing.T, cfg config.Config, fn func()) {
 	t.Helper()
-	old := *config.GlobalConfig
-	*config.GlobalConfig = cfg
-	defer func() { *config.GlobalConfig = old }()
+	old := *config.Get()
+	config.Store(&cfg)
+	defer func() {
+		restored := old
+		config.Store(&restored)
+	}()
 	fn()
 }
 

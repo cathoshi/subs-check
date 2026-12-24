@@ -136,7 +136,7 @@ func newNodeRecord(r check.Result, parts check.NameParts) NodeRecord {
 		}
 	}
 
-	if config.GlobalConfig.MediaCheck {
+	if config.Get().MediaCheck {
 		for _, m := range parts.Media {
 			// IP risk is not an unlock result; it lives in IPRisk.
 			if m.Platform != "iprisk" {
@@ -163,8 +163,8 @@ func saveResultsSnapshot(nodes []NodeRecord) {
 	}
 	data, err := json.Marshal(ResultsSnapshot{
 		CheckedAt:  time.Now(),
-		SpeedTest:  config.GlobalConfig.SpeedTestUrl != "",
-		MediaCheck: config.GlobalConfig.MediaCheck,
+		SpeedTest:  config.Get().SpeedTestUrl != "",
+		MediaCheck: config.Get().MediaCheck,
 		Nodes:      nodes,
 	})
 	if err != nil {

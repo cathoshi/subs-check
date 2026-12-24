@@ -39,7 +39,7 @@ func SaveConfig(results []check.Result) {
 	}
 
 	// ① 先写 history,此时 proxy["name"] 仍是原始值,history yaml 天然干净
-	if config.GlobalConfig.KeepDays > 0 {
+	if config.Get().KeepDays > 0 {
 		historyYamlData, err := marshalProxies(results)
 		if err != nil {
 			slog.Error(fmt.Sprintf("序列化历史快照失败: %v", err))
@@ -75,7 +75,7 @@ func SaveConfig(results []check.Result) {
 
 	// 更新 SubStore 并获取衍生文件(mihomo.yaml / base64.txt)
 	var mihomoData, base64Data []byte
-	if config.GlobalConfig.SubStorePort != "" {
+	if config.Get().SubStorePort != "" {
 		// Rebuild exports only once sub-store holds this round's nodes.
 		if err := utils.UpdateSubStore(allYamlData); err == nil {
 			export.RoundComplete()
@@ -95,12 +95,12 @@ func SaveConfig(results []check.Result) {
 	saveIfNotEmpty(method.SaveToLocal, base64Data, "base64.txt")
 
 	// 保存所有文件到远程(如果配置了远程保存方式)
-	if config.GlobalConfig.SaveMethod == "local" {
+	if config.Get().SaveMethod == "local" {
 		return
 	}
 	remoteSaver, err := newRemoteSaver()
 	if err != nil {
-		slog.Error(fmt.Sprintf("初始化远程保存方法(%s)失败: %v", config.GlobalConfig.SaveMethod, err))
+		slog.Error(fmt.Sprintf("初始化远程保存方法(%s)失败: %v", config.Get().SaveMethod, err))
 		return
 	}
 	saveIfNotEmpty(remoteSaver, allYamlData, "all.yaml")
@@ -147,13 +147,13 @@ func saveIfNotEmpty(saver SaveFunc, data []byte, filename string) {
 		return
 	}
 	if err := saver(data, filename); err != nil {
-		slog.Error(fmt.Sprintf("保存%s到%s失败: %v", filename, config.GlobalConfig.SaveMethod, err))
+		slog.Error(fmt.Sprintf("保存%s到%s失败: %v", filename, config.Get().SaveMethod, err))
 	}
 }
 
 // newRemoteSaver 根据配置创建远程保存方法
 func newRemoteSaver() (SaveFunc, error) {
-	switch config.GlobalConfig.SaveMethod {
+	switch config.Get().SaveMethod {
 	case "r2":
 		if err := method.ValiR2Config(); err != nil {
 			return nil, fmt.Errorf("R2配置不完整: %w", err)
@@ -175,6 +175,6 @@ func newRemoteSaver() (SaveFunc, error) {
 		}
 		return method.UploadToS3, nil
 	default:
-		return nil, fmt.Errorf("未知的保存方法: %s", config.GlobalConfig.SaveMethod)
+		return nil, fmt.Errorf("未知的保存方法: %s", config.Get().SaveMethod)
 	}
 }

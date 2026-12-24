@@ -13,7 +13,7 @@ import (
 // 这是整个项目唯一的"节点名生成"出口,纯函数:
 //   - 无 I/O,无 goroutine
 //   - 不读写 proxy map 的 name 字段,不修改 Result
-//   - 仅依赖传入的 Result 和 config.GlobalConfig
+//   - 仅依赖传入的 Result 和 config.Get()
 //
 // includeSpeed 为 true 时追加速度标签,只在最终输出 all.yaml 时用。
 // filter 阶段应该传 false,因为此时尚未测速。
@@ -65,8 +65,8 @@ func RenderNameParts(r Result, includeSpeed bool) NameParts {
 	// Country 为空时 Rename 会走 ❓Other_N 的兜底。
 	// 这样能确保上游订阅里已有的 |speed|media 尾缀不会透传进来再被叠加,
 	// 否则在 IP 查询失败(免费节点常见)的节点上会出现重复标签。
-	if config.GlobalConfig.RenameNode {
-		p.Base = config.GlobalConfig.NodePrefix + proxyutils.Rename(r.Country)
+	if config.Get().RenameNode {
+		p.Base = config.Get().NodePrefix + proxyutils.Rename(r.Country)
 	} else if r.Proxy != nil {
 		if n, ok := r.Proxy["name"].(string); ok {
 			p.Base = strings.TrimSpace(n)
@@ -74,12 +74,12 @@ func RenderNameParts(r Result, includeSpeed bool) NameParts {
 	}
 
 	// 2. 速度标签(仅 includeSpeed 且有速度时追加,放在媒体标签之前以保持与旧版相同的展示顺序)
-	if includeSpeed && config.GlobalConfig.SpeedTestUrl != "" && r.Speed > 0 {
+	if includeSpeed && config.Get().SpeedTestUrl != "" && r.Speed > 0 {
 		p.SpeedTag = formatSpeedTag(r.Speed)
 	}
 
 	// 3. 按 config.Platforms 顺序收集媒体标签
-	for _, plat := range config.GlobalConfig.Platforms {
+	for _, plat := range config.Get().Platforms {
 		p.Media = append(p.Media, MediaTag{Platform: plat, Tag: mediaTagFor(plat, &r)})
 	}
 
